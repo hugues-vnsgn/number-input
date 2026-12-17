@@ -72,7 +72,7 @@ class NumberInputState(
         val newRawText = resolveInput(rawInput) ?: return
         if (exceedsFractionCap(newRawText) && !isTextBoundDeletion(newRawText)) return
         if (repeatsDecimalSeparator(newRawText)) return
-        if (isTextBound && !config.allowNegative && '-' in newRawText) return
+        if (isTextBound && misplacesMinus(newRawText) && !isTextBoundDeletion(newRawText)) return
         val parsed = formatter.parse(newRawText, config.locale)
         value = when {
             newRawText.isBlank() -> null
@@ -217,6 +217,14 @@ class NumberInputState(
      */
     private fun isTextBoundDeletion(newRawText: String): Boolean =
         isTextBound && insertion(newRawText, rawText) == null
+
+    /**
+     * A text-bound field allows a minus only as the first character, and only when negatives are on.
+     * Its commit keeps the typed text instead of rewriting it from a `Double`, so a minus that
+     * [isNumericKeystroke] lets through mid-buffer would be committed: `12-3` as `12-3.00`.
+     */
+    private fun misplacesMinus(text: String): Boolean =
+        if (config.allowNegative) text.indexOf('-', startIndex = 1) >= 0 else '-' in text
 
     private fun flippedSign(text: String): String =
         if (text.startsWith("-")) text.drop(1) else "-$text"

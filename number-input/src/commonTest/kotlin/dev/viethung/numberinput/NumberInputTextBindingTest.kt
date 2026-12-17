@@ -201,6 +201,46 @@ class NumberInputTextBindingTest {
     }
 
     @Test
+    fun a_second_minus_is_refused() {
+        val s = textBound(allowNegative = true)
+
+        s.type("--")
+        s.onFocusChanged(false)
+
+        assertEquals("", s.rawText)
+    }
+
+    @Test
+    fun a_minus_after_a_digit_is_refused() {
+        val s = textBound(allowNegative = true)
+
+        s.type("12-3")
+        s.onFocusChanged(false)
+
+        assertEquals("123.00", s.rawText)
+    }
+
+    @Test
+    fun a_leading_minus_is_kept_when_negatives_are_on() {
+        val s = textBound(allowNegative = true)
+
+        s.type("-12")
+        s.onFocusChanged(false)
+
+        assertEquals("-12.00", s.rawText)
+    }
+
+    @Test
+    fun a_negative_seed_can_be_deleted_when_negatives_are_off() {
+        val s = textBound(initialText = "-5")
+
+        s.pressBackspace()
+        s.pressBackspace()
+
+        assertEquals("", s.rawText)
+    }
+
+    @Test
     fun the_sign_toggle_flips_the_text_without_reformatting_it() {
         val s = textBound(allowNegative = true)
         s.type("999999999999.999999")
