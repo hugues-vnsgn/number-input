@@ -66,7 +66,7 @@ dependencyResolutionManagement {
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            implementation("io.github.hugues-vnsgn:number-input:2.4.1")
+            implementation("io.github.hugues-vnsgn:number-input:2.5.0")
         }
     }
 }
@@ -78,7 +78,7 @@ kotlin {
 ```toml
 # gradle/libs.versions.toml
 [versions]
-numberInput = "2.4.1"
+numberInput = "2.5.0"
 
 [libraries]
 number-input = { module = "io.github.hugues-vnsgn:number-input", version.ref = "numberInput" }
@@ -186,16 +186,18 @@ is a field, not a screen. Updates are synchronous, so tests need no dispatcher c
 | `phase: NumberInputPhase` | `Idle` or `Editing` |
 | `clear()` / `toggleSign()` | The toolbar actions |
 | `syncExternalValue(v)` | Push a value in; ignored mid-edit |
+| `syncExternalText(t)` | Push text into a text-bound state (seeded with `initialText`); ignored mid-edit |
 
 ## Configuration
 
 ```kotlin
 NumberInputConfig(
-    significantDigits = 3,       // 0..9, fixed decimals. 0 = integer-only
+    significantDigits = 3,       // 0..9, the most fraction digits. 0 = integer-only
     locale = "en-US",            // BCP-47 tag driving separators and parsing
     allowNegative = true,        // false disables ± and clamps a negative seed to 0
     placeholder = "",
     useBuiltInKeypad = false,    // true swaps the system keyboard for this library's keypad
+    minimumFractionDigits = null, // 0..significantDigits; null = significantDigits (fixed width)
 )
 ```
 
@@ -481,6 +483,41 @@ onNodeWithTag(NumberInputTags.keypadDigit(7)).performClick()
 onNodeWithTag(NumberInputTags.KEYPAD_DECIMAL).performClick()
 assertEquals("7,", state.rawText)   // the decimal key follows the field's locale, not the device's
 ```
+
+### What 2.5.0 adds
+
+A text binding and a minimum fraction width. A field bound to a `Double` behaves exactly as in 2.4.1.
+
+**Text binding.** Bind the field to text when the number is stored as an exact decimal:
+
+```kotlin
+var unitCost by remember { mutableStateOf("2.5") }
+NumberInputField(
+    text = unitCost,
+    onTextChange = { unitCost = it },
+    config = NumberInputConfig(significantDigits = 6, minimumFractionDigits = 2, allowNegative = false),
+)
+// Done leaves "2.50"; "999999999999.999999" and "0.0825" stay exactly as typed.
+```
+
+The text is canonical: no grouping, and the locale's decimal separator. The value-bound field commits
+by formatting its `Double`, and a `Double` holds about 15 significant digits, so
+`999999999999.999999` came back as `1000000000000.000000`. The text-bound commit never goes through
+a `Double`. It drops a trailing separator (`12.` becomes `12`), adds a leading zero (`.5` becomes
+`0.5`), pads the fraction to `minimumFractionDigits`, and keeps every typed digit.
+
+The seed text is kept as given, even when it has more fraction digits than `significantDigits`
+allows. The cap applies to keystrokes, so a stored amount opens as it was stored, a further digit is
+refused, and deleting still works. With negatives off, a typed or pasted minus is refused.
+Grouping while typing, the decimal-key translation and paste resolution work as in the value-bound
+field. To hoist the state, construct `NumberInputState(initialText = "…", config = …)` and push
+parent changes with `syncExternalText`.
+
+**`minimumFractionDigits`.** The fewest fraction digits a commit leaves, from `0` to
+`significantDigits`. With `significantDigits = 6` and `minimumFractionDigits = 2`, `2.5` commits as
+`2.50` instead of `2.500000`. A value-bound field trims its formatter's trailing zeros down to the
+minimum, and a text-bound field pads the typed text up to it. `null`, the default, keeps the fixed
+width of `significantDigits` that 2.4.1 always wrote.
 
 ## Custom formatting
 

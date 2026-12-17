@@ -3,9 +3,9 @@ package dev.viethung.numberinput
 /**
  * Behavioural configuration for a number input.
  *
- * @param significantDigits fixed digits after the decimal point, padded with trailing zeros and
- *   rounded half-to-even. `0` makes the field integer-only and rejects the decimal separator
- *   outright. Range `0..9`.
+ * @param significantDigits the most digits a person may type after the decimal point. A
+ *   value-bound field also formats to this many, rounded half-to-even. `0` makes the field
+ *   integer-only and rejects the decimal separator outright. Range `0..9`.
  * @param locale BCP-47 language tag used for separators and parsing.
  * @param allowNegative when `false`, a negative [NumberInputState] seed is clamped to `0.0` and
  *   sign toggling is a no-op.
@@ -27,6 +27,11 @@ package dev.viethung.numberinput
  *   where the OS provides its own feedback. During a held backspace it fires once, on the initial
  *   press — at the repeat interval a tick per delete is a continuous buzz rather than feedback, and
  *   the platform generators are not built to be driven that fast.
+ * @param minimumFractionDigits the fewest fraction digits a commit leaves, padding with zeros: with
+ *   `2`, `2.5` commits as `2.50` and `0.0825` stays `0.0825`. A value-bound field trims the zeros
+ *   its formatter wrote past this minimum; a text-bound field pads the typed text and never removes
+ *   a typed digit. `null`, the default, means [significantDigits], the fixed width 2.4.1 always
+ *   wrote. Range `0..significantDigits`.
  */
 data class NumberInputConfig(
     val significantDigits: Int = 3,
@@ -35,10 +40,16 @@ data class NumberInputConfig(
     val placeholder: String = "",
     val useBuiltInKeypad: Boolean = false,
     val keypadHaptics: Boolean = true,
+    val minimumFractionDigits: Int? = null,
 ) {
     init {
         require(significantDigits in 0..9) {
             "significantDigits must be in 0..9, got $significantDigits"
         }
+        require(minimumFractionDigits == null || minimumFractionDigits in 0..significantDigits) {
+            "minimumFractionDigits must be in 0..$significantDigits, got $minimumFractionDigits"
+        }
     }
+
+    internal val committedFractionDigits: Int get() = minimumFractionDigits ?: significantDigits
 }

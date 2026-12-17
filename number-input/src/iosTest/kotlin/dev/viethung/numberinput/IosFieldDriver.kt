@@ -11,18 +11,24 @@ package dev.viethung.numberinput
  * move in lockstep whenever the composable changes, and the one left behind would keep asserting
  * stale behaviour while still passing.
  */
-internal class IosFieldDriver(locale: String, significantDigits: Int) {
+internal class IosFieldDriver(
+    locale: String,
+    significantDigits: Int,
+    minimumFractionDigits: Int? = null,
+    initialText: String? = null,
+) {
     private val formatter = newLocaleNumberFormatter()
     private val config = NumberInputConfig(
         significantDigits = significantDigits,
         locale = locale,
+        minimumFractionDigits = minimumFractionDigits,
     )
     private val group = formatter.groupingSeparator(config.locale)
     private val decimal = formatter.decimalSeparator(config.locale)
 
-    val state = NumberInputState(formatter, initialValue = null, config = config)
+    val state = NumberInputState(formatter, config = config, initialText = initialText)
 
-    var display: String = ""
+    var display: String = formatter.formatLive(state.rawText, config.locale)
         private set
 
     init {
@@ -32,6 +38,11 @@ internal class IosFieldDriver(locale: String, significantDigits: Int) {
     fun type(keys: String) = keys.forEach { key ->
         val native = display + key
         state.onTextChange(ungroupTypedText(native, display, group, decimal))
+        display = formatter.formatLive(state.rawText, config.locale)
+    }
+
+    fun commit() {
+        state.onFocusChanged(false)
         display = formatter.formatLive(state.rawText, config.locale)
     }
 }
