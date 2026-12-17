@@ -84,6 +84,56 @@ fun NumberInputField(
 }
 
 /**
+ * Text-bound overload (2.5.0): [text] is the field's canonical text, ungrouped and written with the
+ * locale's decimal separator, and [onTextChange] receives every accepted edit and the commit.
+ *
+ * Use it when the number is stored as an exact decimal. No `Double` stands between the typed text
+ * and [onTextChange], so an 18-digit amount survives Done, and the commit pads to
+ * [NumberInputConfig.minimumFractionDigits] without dropping a typed digit. [text] seeds the field as
+ * given, even past [NumberInputConfig.significantDigits]; a parent push is ignored mid-edit, exactly
+ * as the value-bound overload ignores one.
+ */
+@Composable
+fun NumberInputField(
+    text: String,
+    onTextChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    config: NumberInputConfig = NumberInputConfig(),
+    style: NumberInputStyle = NumberInputStyle(),
+    enabled: Boolean = true,
+    formatter: LocaleNumberFormatter? = null,
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+) {
+    val state = remember(config, formatter) {
+        NumberInputState(
+            formatter = formatter ?: newLocaleNumberFormatter(),
+            config = config,
+            initialText = text,
+        )
+    }
+
+    var previous by remember { mutableStateOf(state.rawText) }
+    LaunchedEffect(state.rawText) {
+        if (state.rawText != previous) {
+            previous = state.rawText
+            onTextChange(state.rawText)
+        }
+    }
+
+    LaunchedEffect(text) { state.syncExternalText(text) }
+
+    NumberInputField(
+        state = state,
+        modifier = modifier,
+        style = style,
+        enabled = enabled,
+        onPrevious = onPrevious,
+        onNext = onNext,
+    )
+}
+
+/**
  * Overload for a caller-owned [state] — hoist it into a ViewModel, a Koin-provided holder, or
  * wherever your architecture keeps screen state.
  *

@@ -15,18 +15,36 @@ enum class NumberInputPhase { Idle, Editing }
  *
  * State updates are synchronous — there is no coroutine hop between a keystroke and the resulting
  * text, so ordering is guaranteed and tests need no dispatcher control.
+ *
+ * Seeding [initialText] instead of [initialValue] makes the state **text-bound** (2.5.0): [rawText]
+ * is the binding, and no `Double` stands between what a person typed and what [commit] leaves. A
+ * value-bound state rewrites its buffer from [value] on commit, and a `Double` holds about fifteen
+ * significant digits, so `999999999999.999999` came back as `1000000000000.000000`. A text-bound
+ * commit only drops a trailing separator, adds a leading zero and pads to
+ * [NumberInputConfig.minimumFractionDigits]. The seed text is kept exactly as given, even past the
+ * fraction cap, because the cap applies to keystrokes: a stored amount must open as it was stored.
  */
 class NumberInputState(
     private val formatter: LocaleNumberFormatter = newLocaleNumberFormatter(),
     initialValue: Double? = null,
     val config: NumberInputConfig = NumberInputConfig(),
+    initialText: String? = null,
 ) {
-    private val seed: Double? = clampToAllowed(initialValue)
+    init {
+        require(initialText == null || initialValue == null) {
+            "Seed a NumberInputState with initialValue or initialText, not both"
+        }
+    }
+
+    private val isTextBound: Boolean = initialText != null
+
+    private val seed: Double? =
+        if (initialText != null) parseText(initialText) else clampToAllowed(initialValue)
 
     var value: Double? by mutableStateOf(seed)
         private set
 
-    var rawText: String by mutableStateOf(plain(seed))
+    var rawText: String by mutableStateOf(initialText ?: plain(seed))
         private set
 
     private var replaceZeroOnKeypadInput by mutableStateOf(seed == 0.0)
@@ -52,11 +70,13 @@ class NumberInputState(
 
     fun onTextChange(rawInput: String) {
         val newRawText = resolveInput(rawInput) ?: return
-        if (exceedsFractionCap(newRawText)) return
+        if (exceedsFractionCap(newRawText) && !isTextBoundDeletion(newRawText)) return
         if (repeatsDecimalSeparator(newRawText)) return
+        if (isTextBound && !config.allowNegative && '-' in newRawText) return
         val parsed = formatter.parse(newRawText, config.locale)
         value = when {
             newRawText.isBlank() -> null
+            isTextBound -> parsed
             parsed == null -> value
             !config.allowNegative && parsed < 0.0 -> value
             else -> parsed
@@ -133,7 +153,7 @@ class NumberInputState(
         val current = value ?: return
         val toggled = -current
         value = toggled
-        rawText = plain(toggled)
+        rawText = if (isTextBound) flippedSign(rawText) else plain(toggled)
         replaceZeroOnKeypadInput = toggled == 0.0
         phase = NumberInputPhase.Editing
     }
@@ -146,7 +166,12 @@ class NumberInputState(
     }
 
     fun commit() {
-        rawText = plain(value)
+        if (isTextBound) {
+            rawText = committedText(rawText)
+            value = parseText(rawText)
+        } else {
+            rawText = plain(value)
+        }
         replaceZeroOnKeypadInput = value == 0.0
         phase = NumberInputPhase.Idle
     }
@@ -157,6 +182,7 @@ class NumberInputState(
      * already matches — which is what breaks the outward/inward binding loop.
      */
     fun syncExternalValue(value: Double?) {
+        check(!isTextBound) { "A text-bound state takes syncExternalText, not syncExternalValue" }
         if (phase == NumberInputPhase.Editing) return
         val next = clampToAllowed(value)
         if (next == this.value) return
@@ -164,6 +190,52 @@ class NumberInputState(
         rawText = plain(next)
         replaceZeroOnKeypadInput = next == 0.0
         phase = NumberInputPhase.Idle
+    }
+
+    /**
+     * Re-seed a text-bound state from text pushed by the parent. Ignored while the user is editing,
+     * and a no-op when the text already matches, which breaks the binding loop exactly as
+     * [syncExternalValue] does. The text is taken as given, like [initialText].
+     */
+    fun syncExternalText(text: String) {
+        check(isTextBound) { "A value-bound state takes syncExternalValue, not syncExternalText" }
+        if (phase == NumberInputPhase.Editing) return
+        if (text == rawText) return
+        rawText = text
+        value = parseText(text)
+        replaceZeroOnKeypadInput = value == 0.0
+        phase = NumberInputPhase.Idle
+    }
+
+    private fun parseText(text: String): Double? =
+        if (text.isBlank()) null else formatter.parse(text, config.locale)
+
+    /**
+     * A deletion in a text-bound field passes the fraction cap, so a seed stored with more digits
+     * than the cap allows can still be corrected one keystroke at a time. A value-bound buffer never
+     * exceeds the cap, so it keeps 2.4.1's check unchanged.
+     */
+    private fun isTextBoundDeletion(newRawText: String): Boolean =
+        isTextBound && insertion(newRawText, rawText) == null
+
+    private fun flippedSign(text: String): String =
+        if (text.startsWith("-")) text.drop(1) else "-$text"
+
+    /**
+     * The text a text-bound commit leaves: `12.` becomes `12`, `.5` becomes `0.5`, and the fraction
+     * is padded to [NumberInputConfig.committedFractionDigits]. Every typed digit stays, and text
+     * with no digit left commits as empty.
+     */
+    private fun committedText(text: String): String {
+        val decSep = formatter.decimalSeparator(config.locale)
+        val sign = if (text.startsWith("-")) "-" else ""
+        val unsigned = text.removePrefix("-")
+        val decIdx = if (decSep.isEmpty()) -1 else unsigned.indexOf(decSep)
+        val whole = if (decIdx < 0) unsigned else unsigned.substring(0, decIdx)
+        val fraction = if (decIdx < 0) "" else unsigned.substring(decIdx + decSep.length)
+        if (whole.isEmpty() && fraction.isEmpty()) return ""
+        val padded = fraction.padEnd(config.committedFractionDigits, '0')
+        return sign + whole.ifEmpty { "0" } + if (padded.isEmpty()) "" else decSep + padded
     }
 
     /** Clamp a negative seed to `0.0` when negatives are disallowed. */
@@ -177,8 +249,10 @@ class NumberInputState(
      */
     private fun plain(value: Double?): String =
         value?.let {
-            formatter.format(it, config.significantDigits, config.locale)
+            val formatted = formatter.format(it, config.significantDigits, config.locale)
                 .replace(formatter.groupingSeparator(config.locale), "")
+            val minimum = config.minimumFractionDigits ?: return@let formatted
+            withoutFractionZerosPast(minimum, formatted, formatter.decimalSeparator(config.locale))
         }.orEmpty()
 
     /**
@@ -216,7 +290,7 @@ class NumberInputState(
         val inserted = insertion(rawInput, rawText)
         return if (inserted != null && inserted.text.length > 1) {
             interpretWholeNumber(rawInput, decSep, formatter.groupingSeparator(config.locale))
-                ?.let { dropRedundantFractionZeros(it, decSep) }
+                ?.let { withoutFractionZerosPast(config.significantDigits, it, decSep) }
         } else {
             if (inserted != null && !isNumericKeystroke(inserted.text, decSep)) return null
             substituteTypedDecimal(rawInput, rawText)
@@ -256,8 +330,9 @@ class NumberInputState(
     }
 
     /**
-     * Drop fraction digits past [NumberInputConfig.significantDigits] while they are zeros, and the
-     * separator too if nothing is left after it.
+     * Drop fraction digits past [keep] while they are zeros, and the separator too if nothing is
+     * left after it. A paste keeps [NumberInputConfig.significantDigits]; a value-bound commit keeps
+     * [NumberInputConfig.minimumFractionDigits], so `2.500000` from the formatter reads `2.50`.
      *
      * A number that arrives whole carries the precision of wherever it was copied from, which need
      * not match this field's. `1.500` pasted into a two-digit field would otherwise be refused for
@@ -268,12 +343,13 @@ class NumberInputState(
      * and silently changing it is the thing this whole path exists to prevent — so that still fails
      * the cap and is rejected, visibly.
      */
-    private fun dropRedundantFractionZeros(text: String, decimalSeparator: String): String {
+    private fun withoutFractionZerosPast(keep: Int, text: String, decimalSeparator: String): String {
+        if (decimalSeparator.isEmpty()) return text
         val decIdx = text.indexOf(decimalSeparator)
         if (decIdx < 0) return text
         val fractionStart = decIdx + decimalSeparator.length
         var end = text.length
-        while (end - fractionStart > config.significantDigits && text[end - 1] == '0') end--
+        while (end - fractionStart > keep && text[end - 1] == '0') end--
         return if (end == fractionStart) text.substring(0, decIdx) else text.substring(0, end)
     }
 
